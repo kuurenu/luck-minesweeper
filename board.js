@@ -7,7 +7,133 @@ const modes = [
     { name: "超上級", cols: 40, rows: 24, mines: 180, guesses: 30, duration: 5000 }
 ];
 
+function randomBoard(mode, first, random = Math.random) {
+    const { cols, rows, mines } = mode;
+    const size = cols * rows;
+    const adj = Array.from({ length: size }, (_, i) => {
+        const x = i % cols;
+        const y = Math.floor(i / cols);
+        const neighbors = [];
+
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+                    neighbors.push(ny * cols + nx);
+                }
+            }
+        }
+        return neighbors;
+    });
+
+    const safe = new Set([first, ...adj[first]]);
+    const bomb = Array(size).fill(false);
+    const candidates = Array.from({ length: size }, (_, i) => i)
+        .filter(i => !safe.has(i));
+
+    // 初手とその周囲以外に地雷をランダム配置する。
+    for (let i = 0; i < mines; i++) {
+        const j = i + Math.floor(random() * (candidates.length - i));
+        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+        bomb[candidates[i]] = true;
+    }
+
+    const numbers = adj.map(neighbors =>
+        neighbors.reduce((sum, i) => sum + Number(bomb[i]), 0)
+    );
+
+    return { bomb, numbers, adj, mines };
+}
+
+function largestRegion(states, cols, rows) {
+    const hidden = new Set();
+    states.forEach((state, i) => {
+        if (state !== 1 && state !== 2) hidden.add(i);
+    });
+
+    let largest = 0;
+    while (hidden.size) {
+        const first = hidden.values().next().value;
+        const region = [first];
+        hidden.delete(first);
+
+        for (let p = 0; p < region.length; p++) {
+            const x = region[p] % cols;
+            const y = Math.floor(region[p] / cols);
+
+            // 同じ数字の周囲に含まれ得るマスは、距離2以内にある。
+            for (let dy = -2; dy <= 2; dy++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+
+                    const i = ny * cols + nx;
+                    if (hidden.delete(i)) region.push(i);
+                }
+            }
+        }
+        largest = Math.max(largest, region.length);
+    }
+    return largest;
+}
+
 function makeBoard(mode, first, random = Math.random) {
+    const size = mode.cols * mode.rows;
+    const initial = Array(size).fill(0);
+    initial[first] = 1;
+
+    const target = mode.cols === 9 ? 4 : mode.cols === 16 ? 10 : mode.cols === 30 ? 24 : 40;
+    let best = null;
+    let bestScore = Infinity;
+
+    // ゲーム開始後の推論が重くならないよう、未確定領域の大きさも確認する。
+    for (let attempt = 0; attempt < 36; attempt++) {
+        const board = randomBoard(mode, first, random);
+        const result = solveBoard(board, initial, 60000);
+        const unknown = result.states.filter(state => state !== 1 && state !== 2).length;
+
+        if (!result.exact || !unknown || largestRegion(result.states, mode.cols, mode.rows) > 20) {
+            continue;
+        }
+
+        board.initialMoves = result.moves;
+        board.generation = "random";
+
+        if (unknown >= target && unknown <= Math.max(target * 3, size * 0.22)) {
+            return board;
+        }
+
+        const score = Math.abs(unknown - target);
+        if (score < bestScore) {
+            bestScore = score;
+            best = board;
+        }
+    }
+
+    if (best) return best;
+
+    // ランダム盤面がすべて自動解決された場合などの予備。
+    const guesses = 1 + Math.floor(random() * mode.guesses);
+    const board = makePairedBoard({ ...mode, guesses }, first, random);
+    board.mines = mode.mines;
+    board.generation = "paired";
+
+    const x = first % mode.cols;
+    const y = Math.floor(first / mode.cols);
+    board.initialMoves = board.bomb.flatMap((bomb, index) => {
+        if (index === first || board.pair[index] >= 0) return [];
+
+        const distance = Math.hypot(index % mode.cols - x, Math.floor(index / mode.cols) - y);
+        return [{ index, state: bomb ? 2 : 1, distance: distance + random() }];
+    });
+    board.initialMoves.sort((a, b) => a.distance - b.distance);
+    return board;
+}
+
+function makePairedBoard(mode, first, random = Math.random) {
     const { cols, rows, mines, guesses } = mode;
     const size = cols * rows;
 
@@ -87,7 +213,7 @@ function makeBoard(mode, first, random = Math.random) {
     for (let attempt = 0; attempt < 16 && !chosen; attempt++) {
         const ordered = eligible.map(item => ({
             item,
-            score: item.cost + random() * 6
+            score: item.cost * 0.6 + random() * 20
         }));
         ordered.sort((a, b) => a.score - b.score);
         chosen = pickPairs(ordered.map(entry => entry.item));
@@ -153,3 +279,4 @@ function makeBoard(mode, first, random = Math.random) {
 
     return { bomb, pair, pairs, adj: adjacent, numbers };
 }
+

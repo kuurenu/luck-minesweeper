@@ -21,7 +21,6 @@ let cells = [];
 let status = "ready";
 let startedAt = null;
 let timer = null;
-let solved = 0;
 let focused = 0;
 let exploded = -1;
 let animation = 0;
@@ -123,7 +122,6 @@ function newGame(next = modeIndex) {
     modeIndex = next;
     board = null;
     startedAt = null;
-    solved = 0;
     focused = 0;
     exploded = -1;
     pressed = false;
@@ -166,26 +164,19 @@ function startGame(first) {
     updateClock();
     timer = setInterval(updateClock, 100);
 
-    setStatus("opening");
     states[first] = OPEN;
     renderCell(first);
     drawFace(face, "normal");
+    animateMoves(board.initialMoves, mode.duration);
+}
 
-    // 最初にクリックしたマスから順に、開放と旗の設置を進める。
-    const x = first % mode.cols;
-    const y = Math.floor(first / mode.cols);
-    const queue = [];
+function animateMoves(queue, duration) {
+    setStatus("opening");
 
-    states.forEach((_, index) => {
-        if (index === first || board.pair[index] >= 0) return;
-
-        const dx = index % mode.cols - x;
-        const dy = Math.floor(index / mode.cols) - y;
-        const distance = Math.hypot(dx, dy);
-        const priority = distance + Math.random() * 0.85 + (board.bomb[index] ? 0.7 : 0);
-        queue.push({ index, priority });
-    });
-    queue.sort((a, b) => a.priority - b.priority);
+    if (!queue.length) {
+        finishMoves();
+        return;
+    }
 
     let position = 0;
     const begin = performance.now();
@@ -193,24 +184,32 @@ function startGame(first) {
     function tick(now) {
         if (status !== "opening") return;
 
-        const progress = Math.min(1, (now - begin) / mode.duration);
+        const progress = Math.min(1, (now - begin) / duration);
         const count = Math.floor(progress * queue.length);
 
         while (position < count) {
-            const index = queue[position++].index;
-            states[index] = board.bomb[index] ? AUTO_FLAG : OPEN;
-            renderCell(index);
+            const move = queue[position++];
+            states[move.index] = move.state;
+            renderCell(move.index);
         }
 
         updateCounter();
         if (position < queue.length) {
             animation = requestAnimationFrame(tick);
         } else {
-            setStatus("playing");
-            drawFace(face, "normal");
+            finishMoves();
         }
     }
     animation = requestAnimationFrame(tick);
+}
+
+function finishMoves() {
+    if (states.filter(state => state === OPEN).length === states.length - board.mines) {
+        finishGame("won");
+    } else {
+        setStatus("playing");
+        drawFace(face, "normal");
+    }
 }
 
 function finishGame(result) {
@@ -236,20 +235,11 @@ function reveal(index) {
     }
 
     states[index] = OPEN;
-    const pair = board.pairs[board.pair[index]];
-    const other = pair[0] === index ? pair[1] : pair[0];
-    states[other] = AUTO_FLAG;
-
-    solved++;
     renderCell(index);
-    renderCell(other);
-    updateCounter();
 
-    if (solved === board.pairs.length) {
-        finishGame("won");
-    } else {
-        drawFace(face, "normal");
-    }
+    const result = solveBoard(board, states);
+    const duration = Math.min(650, Math.max(90, result.moves.length * 12));
+    animateMoves(result.moves, duration);
 }
 
 function mark(index) {
@@ -280,6 +270,7 @@ function chord(index) {
     if (flags !== board.numbers[index]) return;
 
     for (const i of neighbors) {
+        if (status !== "playing") break;
         if (isCovered(states[i])) reveal(i);
     }
 }
